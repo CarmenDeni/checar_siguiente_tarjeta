@@ -11,7 +11,7 @@ import traceback
 import unicodedata
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
@@ -26,9 +26,14 @@ PASSWORD = ENV("KOKORA_PASSWORD", "").strip().strip('"\'')
 PHONE = ENV("CALLMEBOT_PHONE", "")
 APIKEY = ENV("CALLMEBOT_APIKEY", "")
 CLAVE = ENV("CLAVE_ADMIN", "")
+TG_TOKEN = ENV("TELEGRAM_BOT_TOKEN", "").strip()
+TG_API = ENV("TELEGRAM_API", "https://api.telegram.org")
+TG_CHAT_ENV = ENV("TELEGRAM_CHAT_ID", "").strip()
+DOMINGO_HORA = int(ENV("DOMINGO_HORA", "20"))
 INTERVALO = int(ENV("INTERVALO_SEGUNDOS", "60"))
 MAX_ENVIOS_HORA = int(ENV("MAX_ENVIOS_HORA", "6"))
 REPETIR_ALERTA_MIN = int(ENV("REPETIR_ALERTA_MIN", "30"))
+ATASCO_HORAS = float(ENV("ATASCO_HORAS", "3"))
 SILENCIO_DESDE = int(ENV("SILENCIO_DESDE", "22"))
 SILENCIO_HASTA = int(ENV("SILENCIO_HASTA", "7"))
 MODO_PRUEBA = ENV("MODO_PRUEBA", "no").lower() in ("1", "si", "sí", "true", "yes")
@@ -92,7 +97,44 @@ def es_silencio() -> bool:
     return SILENCIO_DESDE <= h < SILENCIO_HASTA
 
 
-def whatsapp(texto: str, forzar: bool = False) -> bool:
+def tg(metodo: str, espera: int = 30, **params):
+    req = urllib.request.Request(f"{TG_API}/bot{TG_TOKEN}/{metodo}",
+                                 data=json.dumps(params).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=espera) as r:
+        return json.loads(r.read().decode())
+
+
+def tg_chat():
+    return TG_CHAT_ENV or E.get("tg_chat")
+
+
+def avisar(texto: str, forzar: bool = False, botones=None) -> bool:
+    """Manda el aviso por Telegram si está conectado; si no, por WhatsApp (CallMeBot)."""
+    hora = datetime.now(TZ).strftime("%H:%M")
+    if TG_TOKEN and tg_chat():
+        log("TELEGRAM:", texto)
+        if not (forzar or E.get("avisos", True)):
+            E["ultimo_wa"] = f"{hora} No mandé: los avisos están apagados"
+            return False
+        extra = {"reply_markup": {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in botones]]}} \
+            if botones else {}
+        for intento in range(1 if forzar else 3):
+            try:
+                tg("sendMessage", chat_id=tg_chat(), text=texto, **extra)
+                E["ultimo_wa"] = f"{hora} ✅ Telegram lo entregó"
+                return True
+            except Exception as ex:
+                motivo = str(ex)[:160]
+                log("telegram falló:", ex)
+            if not forzar:
+                time.sleep(5 * (intento + 1))
+        E["ultimo_wa"] = f"{hora} ❌ Telegram no lo mandó: {motivo}"
+        return False
+    return callmebot(texto, forzar)
+
+
+def callmebot(texto: str, forzar: bool = False) -> bool:
     log("WHATSAPP:", texto)
     hora = datetime.now(TZ).strftime("%H:%M")
     if not (PHONE and APIKEY):
@@ -128,7 +170,7 @@ def aviso_falla(texto: str):
         if texto not in E["pendientes_noche"]:
             E["pendientes_noche"].append(texto)
         return
-    whatsapp("⚠️ Robot siguiente tarjeta: " + texto)
+    avisar("⚠️ Robot siguiente tarjeta: " + texto)
 
 
 def leer_pagina(texto: str) -> dict:
@@ -252,7 +294,13 @@ def ciclo(nav: Navegador):
 
     if d["ocupado"]:
         E["ultimo_estado"] = "Cursor trabajando"
+        E["ocupado_desde"] = E.get("ocupado_desde") or time.time()
+        horas = (time.time() - E["ocupado_desde"]) / 3600
+        if horas >= ATASCO_HORAS and not E.get("atasco_avisado"):
+            E["atasco_avisado"] = True
+            aviso_falla(f"Las tarjetas se detuvieron: Cursor lleva {horas:.1f} h trabajando en el mismo mensaje.")
         return
+    E["ocupado_desde"], E["atasco_avisado"] = 0, False
 
     # Cursor libre
     if d["alto"]:
@@ -260,12 +308,12 @@ def ciclo(nav: Navegador):
         if E["alerta_de"] != d["huella"]:
             E["alerta_de"], E["ultima_alerta"] = d["huella"], time.time()
             if E.get("alerta_noche", True) or not es_silencio():
-                whatsapp(ALERTA_ATENCION)
+                avisar(ALERTA_ATENCION)
             else:
                 E["ultima_alerta"] = 0
         elif not es_silencio() and time.time() - E["ultima_alerta"] > REPETIR_ALERTA_MIN * 60:
             E["ultima_alerta"] = time.time()
-            whatsapp(ALERTA_ATENCION + " (recordatorio)")
+            avisar(ALERTA_ATENCION + " (recordatorio)")
         return
 
     if E["pausado"]:
@@ -301,7 +349,11 @@ def ciclo(nav: Navegador):
         E["envios"].append(ahora)
         hoy = datetime.now(TZ).strftime("%Y-%m-%d")
         E["exitos_total"] = E.get("exitos_total", 0) + 1
-        E["exitos_dia"] = {hoy: E.get("exitos_dia", {}).get(hoy, 0) + 1}
+        dias = E.get("exitos_dia", {})
+        dias[hoy] = dias.get(hoy, 0) + 1
+        E["exitos_dia"] = {k: v for k, v in dias.items() if k >= (datetime.now(TZ) - timedelta(days=14)).strftime("%Y-%m-%d")}
+        E["historial"] = (E.get("historial", []) + [{"fecha": datetime.now(TZ).isoformat(timespec="minutes"),
+                                                     "cabecera": d["cabecera"], "inicio": d["inicio"]}])[-200:]
         E["ultimo_estado"] = "Mandé siguiente tarjeta"
         log("envío confirmado")
     else:
@@ -322,7 +374,111 @@ def revisar_pausa():
     if horas and not E.get("pausa_hasta") and not es_silencio() and ahora - desde >= horas * 3600:
         E["ultimo_recordatorio"] = ahora
         total = (ahora - (E.get("pausado_desde") or ahora)) / 3600
-        whatsapp(f"⏰ El robot siguiente tarjeta lleva {total:.1f} h pausado. ¿Lo vuelves a prender?")
+        avisar(f"⏰ El robot siguiente tarjeta lleva {total:.1f} h pausado. ¿Lo vuelves a prender?")
+
+
+def resumen_fin_de_semana() -> str:
+    hoy = datetime.now(TZ)
+    sabado = (hoy - timedelta(days=(hoy.weekday() - 5) % 7)).strftime("%Y-%m-%d")
+    hechos = [h for h in E.get("historial", []) if h["fecha"][:10] >= sabado]
+    lineas = []
+    for h in hechos:
+        limpio = re.sub(r"PENDIENTES ANOTADOS EN BITACORA\.?|SIGAMOS CON LA SIGUIENTE TARJETA\.?", "",
+                        h["inicio"], flags=re.I)
+        primera = next((l.strip() for l in limpio.splitlines() if l.strip()), "(sin texto)")
+        lineas.append(f"• {h['fecha'][8:10]}/{h['fecha'][5:7]} {h['fecha'][11:16]} — {primera[:90]}")
+    if not lineas:
+        return "🗓️ Este fin de semana el robot no mandó tarjetas."
+    return (f"🗓️ Este fin de semana Cursor avanzó {len(lineas)} tarjeta(s). Respuestas a las que el robot "
+            f"siguió:\n" + "\n".join(lineas[-25:]) + "\n\n¿Ya estás al tanto de estos cambios?")
+
+
+def revisar_domingo():
+    ahora = datetime.now(TZ)
+    hoy = ahora.strftime("%Y-%m-%d")
+    if ahora.weekday() == 6 and ahora.hour >= DOMINGO_HORA and E.get("domingo_preguntado") != hoy:
+        E["domingo_preguntado"] = hoy
+        avisar(resumen_fin_de_semana(), forzar=True,
+               botones=[("✅ Ya los revisé", "visto"), ("⏰ Recuérdame mañana 9 am", "manana")])
+    if E.get("recordar_lunes") and ahora.timestamp() >= E["recordar_lunes"]:
+        E["recordar_lunes"] = 0
+        avisar("⏰ Recordatorio: revisa los cambios que hizo Cursor el fin de semana.", forzar=True)
+
+
+def texto_estado() -> str:
+    lec = E.get("ultima_lectura") or {}
+    hoy = datetime.now(TZ).strftime("%Y-%m-%d")
+    pausa = ""
+    if E["pausado"]:
+        pausa = "\n⏸️ Pausado" + (" hasta " + datetime.fromtimestamp(E["pausa_hasta"], TZ).strftime("%d/%m %H:%M")
+                                   if E.get("pausa_hasta") else ", sin hora de regreso")
+    return (f"🤖 {E['ultimo_estado']}{pausa}\nÚltima revisión: {str(E.get('ultima_revision') or '—')[11:16]}"
+            f" · fallas seguidas: {E['fallas']}\nTarjetas hoy: {E.get('exitos_dia', {}).get(hoy, 0)}"
+            f"\nRespuesta más nueva: {lec.get('cabecera') or '—'}\n{(lec.get('inicio') or '')[:150]}")
+
+
+def telegram_bucle():
+    offset = 0
+    while True:
+        try:
+            r = tg("getUpdates", espera=70, offset=offset, timeout=50)
+        except Exception as ex:
+            log("telegram getUpdates:", ex)
+            time.sleep(15)
+            continue
+        for u in (r or {}).get("result", []):
+            offset = u["update_id"] + 1
+            try:
+                telegram_mensaje(u)
+            except Exception as ex:
+                log("telegram mensaje:", ex)
+            guardar()
+
+
+def telegram_mensaje(u):
+    if "callback_query" in u:
+        cq = u["callback_query"]
+        if str(cq["message"]["chat"]["id"]) != str(tg_chat()):
+            return
+        tg("answerCallbackQuery", callback_query_id=cq["id"])
+        if cq["data"] == "visto":
+            avisar("👍 Anotado: ya estás al tanto del fin de semana.", forzar=True)
+        elif cq["data"] == "manana":
+            lunes9 = (datetime.now(TZ) + timedelta(days=1)).replace(hour=9, minute=0, second=0)
+            E["recordar_lunes"] = lunes9.timestamp()
+            avisar("👌 Te lo recuerdo mañana a las 9 am.", forzar=True)
+        return
+    m = u.get("message") or {}
+    chat = str((m.get("chat") or {}).get("id", ""))
+    texto = (m.get("text") or "").strip()
+    if not chat or not texto:
+        return
+    if texto.startswith("/start"):
+        if texto.split(" ", 1)[-1] == galleta() and not TG_CHAT_ENV:
+            E["tg_chat"] = chat
+            tg("sendMessage", chat_id=chat, text=(
+                "✅ Conectado. Aquí te avisaré si Cursor pide «REVISA AHORA», si el robot se traba o se detiene, "
+                "y el domingo en la noche te preguntaré por los cambios del fin de semana.\n\n"
+                f"Para que no se olvide al reiniciar, pon en Railway TELEGRAM_CHAT_ID = {chat}\n\n"
+                "Comandos: /estado, /pausar, /pausar 2 (horas), /reanudar, /finde"))
+        elif chat != str(tg_chat()):
+            tg("sendMessage", chat_id=chat, text="Conéctame desde el panel del robot (botón «Conectar Telegram»).")
+        return
+    if chat != str(tg_chat()):
+        return
+    partes = texto.split()
+    cmd = partes[0].split("@")[0].lower()
+    if cmd == "/pausar":
+        horas = float(partes[1].replace(",", ".")) if len(partes) > 1 and partes[1].replace(",", ".").replace(".", "", 1).isdigit() else 0
+        pausar(horas)
+    elif cmd == "/reanudar":
+        E["pausado"], E["pausa_hasta"] = False, 0
+        despertar.set()
+    elif cmd == "/finde":
+        return avisar(resumen_fin_de_semana(), forzar=True)
+    elif cmd != "/estado":
+        return avisar("Comandos: /estado, /pausar, /pausar 2 (horas), /reanudar, /finde", forzar=True)
+    avisar(texto_estado(), forzar=True)
 
 
 def pausar(horas=0):
@@ -340,9 +496,10 @@ def bucle():
                 if nav is None:
                     nav = Navegador()
                 if not es_silencio() and E["pendientes_noche"]:
-                    whatsapp("⚠️ Robot siguiente tarjeta, en la noche pasó:\n- " + "\n- ".join(E["pendientes_noche"]))
+                    avisar("⚠️ Robot siguiente tarjeta, en la noche pasó:\n- " + "\n- ".join(E["pendientes_noche"]))
                     E["pendientes_noche"] = []
                 revisar_pausa()
+                revisar_domingo()
                 ciclo(nav)
         except Exception as ex:
             E["fallas"] += 1
@@ -356,6 +513,20 @@ def bucle():
         guardar()
         despertar.wait(INTERVALO if E["fallas"] < 3 else min(300, INTERVALO * 2))
         despertar.clear()
+
+
+def conectar_tg() -> str:
+    if not TG_TOKEN:
+        return "<small>Telegram: falta TELEGRAM_BOT_TOKEN en Railway.</small>"
+    if tg_chat():
+        return f"<small>Telegram conectado (chat {html.escape(str(tg_chat()))}).</small>"
+    try:
+        if not E.get("tg_bot"):
+            E["tg_bot"] = tg("getMe")["result"]["username"]
+    except Exception as ex:
+        return f"<small class='err'>Telegram: el token no funciona ({html.escape(str(ex)[:80])}).</small>"
+    return (f'<a class="accion llena" style="display:block;text-align:center;text-decoration:none;margin-top:8px" '
+            f'href="https://t.me/{E["tg_bot"]}?start={galleta()}">Conectar Telegram</a>')
 
 
 def galleta():
@@ -390,8 +561,8 @@ LOGIN = """<h1>Robot «siguiente tarjeta»</h1><form method="post" action="/entr
 INTERRUPTORES = {
     "pausado": ("Pausar el robot", "Sí = deja de mandar «siguiente tarjeta» (sigue mirando la página).", False),
     "prueba": ("Modo prueba", "Sí = solo dice lo que haría, no manda nada a Cursor.", False),
-    "avisos": ("Mandarme WhatsApp", "Te escribe solo si Cursor pide «REVISA AHORA» (🚨) o si el robot se traba. "
-               "No = ningún WhatsApp.", True),
+    "avisos": ("Mandarme avisos", "Por Telegram (o WhatsApp si no hay Telegram): 🚨, si se traba o se detiene, "
+               "y el resumen del domingo. No = ningún aviso.", True),
     "silencio_on": ("Callar avisos de falla de 22 a 7", "Sí = si se traba de noche, te lo cuenta a las 7 am.", True),
     "alerta_noche": ("La 🚨 sí me despierta", "Sí = la 🚨 llega aunque sea de noche. No = espera a las 7 am.", True),
 }
@@ -458,15 +629,15 @@ class Control(BaseHTTPRequestHandler):
                     E["aviso_panel"] = f"{hora} Pausado {h:g} h: vuelve solo el {fin}."
             elif que == "recordar":
                 E["recordar_horas"] = numero("horas")
-                E["aviso_panel"] = (f"{hora} Si lo pausas sin hora de regreso, te recuerdo por WhatsApp "
+                E["aviso_panel"] = (f"{hora} Si lo pausas sin hora de regreso, te recuerdo "
                                     f"cada {E['recordar_horas']:g} h." if E["recordar_horas"] else
                                     f"{hora} Recordatorio de pausa apagado.")
             if que == "revisar":
                 E["aviso_panel"] = f"{hora} Pediste revisar: en unos segundos cambia «última revisión»."
                 despertar.set()
             elif que == "probar_wa":
-                whatsapp("✅ Robot siguiente tarjeta: prueba de aviso", forzar=True)
-                E["aviso_panel"] = "Prueba de WhatsApp: " + E.get("ultimo_wa", "")
+                avisar("✅ Robot siguiente tarjeta: prueba de aviso", forzar=True)
+                E["aviso_panel"] = "Prueba de aviso: " + E.get("ultimo_wa", "")
             elif que == "reenviar":
                 E["ultimo_enviado"] = None
                 libre = (E.get("ultima_lectura") or {}).get("libre")
@@ -485,7 +656,7 @@ class Control(BaseHTTPRequestHandler):
         elif u.path in ("/aviso", "/revisar"):
             despertar.set()
         elif u.path == "/prueba-whatsapp":
-            whatsapp("✅ Robot siguiente tarjeta: prueba de aviso", forzar=True)
+            avisar("✅ Robot siguiente tarjeta: prueba de aviso", forzar=True)
         elif u.path != "/estado":
             return self.responder(404, {"error": "no existe"})
         guardar()
@@ -517,7 +688,7 @@ class Control(BaseHTTPRequestHandler):
                       f'{"Sí" if on else "No"}</button></form>')
         botones = "".join(
             f'<form method="post" action="/accion?que={k}"><button class="accion">{t}</button></form>'
-            for k, t in (("revisar", "Revisar ahora"), ("probar_wa", "Probar WhatsApp"),
+            for k, t in (("revisar", "Revisar ahora"), ("probar_wa", "Probar aviso"),
                          ("reenviar", "Volver a mandar «siguiente tarjeta»")))
         lec = E.get("ultima_lectura") or {}
         cursor = "libre" if lec.get("libre") else "trabajando" if lec.get("ocupado") else "sin dato"
@@ -537,7 +708,7 @@ class Control(BaseHTTPRequestHandler):
 {f'<div class="card aviso">{esc(E["aviso_panel"])}</div>' if E.get("aviso_panel") else ""}
 <div class="card"><b>Cursor activado con éxito</b><small>Hoy: {E.get("exitos_dia", {}).get(datetime.now(TZ).strftime("%Y-%m-%d"), 0)}
 · desde que arrancó el robot: {E.get("exitos_total", 0)}</small>
-<small>Último WhatsApp: {esc(E.get("ultimo_wa") or "ninguno todavía")}</small></div>
+<small>Último aviso: {esc(E.get("ultimo_wa") or "ninguno todavía")}</small>{conectar_tg()}</div>
 <div class="card">{filas}</div>
 <div class="card"><b>Pausas</b>{pausa_txt}
 <form method="post" action="/accion?que=pausar_horas" class="fila"><div>Pausar solo por
@@ -559,6 +730,10 @@ def main():
     log(f"Robot arrancó. Vigilo {PAGE_URL} cada {INTERVALO}s. Modo prueba: {MODO_PRUEBA}")
     srv = ThreadingHTTPServer(("0.0.0.0", int(ENV("PORT", "8000"))), Control)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if TG_TOKEN:
+        threading.Thread(target=telegram_bucle, daemon=True).start()
+        if tg_chat() and not es_silencio():
+            avisar("🔄 El robot se reinició y sigue vigilando.")
     bucle()
 
 

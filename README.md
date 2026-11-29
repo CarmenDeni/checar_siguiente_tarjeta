@@ -22,6 +22,15 @@ Entra con tu usuario y contraseña del admin usando un navegador Chromium sin pa
 
 WhatsApp solo te llega si Cursor pide «REVISA AHORA» (🚨) o si el robot se traba.
 
+## Telegram
+
+1. En Telegram habla con **@BotFather**, manda `/newbot`, ponle nombre y copia el token que te da.
+2. En Railway agrega `TELEGRAM_BOT_TOKEN` con ese token.
+3. En el panel del robot pica **Conectar Telegram** y luego **Iniciar** en Telegram.
+4. El bot te contesta con tu número de chat: ponlo en Railway como `TELEGRAM_CHAT_ID` para que no se olvide al reiniciar.
+
+Avisos: 🚨 si Cursor pide «REVISA AHORA», si el robot se traba, si Cursor lleva más de `ATASCO_HORAS` (3) horas en el mismo mensaje, cuando el robot se reinicia, y el domingo a las `DOMINGO_HORA` (20) un resumen de las tarjetas del fin de semana con la pregunta «¿Ya estás al tanto?» (una sola vez). Comandos: `/estado`, `/pausar`, `/pausar 2`, `/reanudar`, `/finde`.
+
 ## Panel en el celular
 
 Abre `https://TU-ROBOT.up.railway.app/`, escribe tu `CLAVE_ADMIN` y deja marcado «Recordarme». Ahí puedes pausar, poner modo prueba, apagar los WhatsApp, el silencio de noche y la 🚨 nocturna, y picar «Revisar ahora», «Probar WhatsApp» o «Volver a mandar». Para tenerlo como app: en Safari, Compartir → Agregar a pantalla de inicio.
