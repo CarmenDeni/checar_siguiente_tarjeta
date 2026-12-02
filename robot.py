@@ -51,6 +51,7 @@ ALERTA_ATENCION = "🚨🚨 NECESITO TU ATENCION PARA CONTINUAR 🚨🚨"
 
 despertar = threading.Event()
 lock = threading.Lock()
+NAV = None
 
 
 def plano(t: str) -> str:
@@ -109,7 +110,24 @@ def tg_chat():
     return TG_CHAT_ENV or E.get("tg_chat")
 
 
-def avisar(texto: str, forzar: bool = False, botones=None) -> bool:
+def tg_foto(chat_id, png: bytes, caption: str):
+    """Manda una imagen. Telegram no acepta la foto en el mismo formato que el texto."""
+    limite = "----robot" + hashlib.sha1(png[:40]).hexdigest()[:12]
+    campos = []
+    for nombre, valor in (("chat_id", str(chat_id)), ("caption", caption[:1000])):
+        campos.append(f"--{limite}\r\nContent-Disposition: form-data; name=\"{nombre}\"\r\n\r\n{valor}\r\n".encode())
+    campos.append(
+        f"--{limite}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"error.png\"\r\n"
+        f"Content-Type: image/png\r\n\r\n".encode() + png + b"\r\n")
+    campos.append(f"--{limite}--\r\n".encode())
+    req = urllib.request.Request(
+        f"{TG_API}/bot{TG_TOKEN}/sendPhoto", data=b"".join(campos),
+        headers={"Content-Type": f"multipart/form-data; boundary={limite}"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return json.loads(r.read().decode())
+
+
+def avisar(texto: str, forzar: bool = False, botones=None, foto: bytes = None) -> bool:
     """Manda el aviso por Telegram si está conectado; si no, por WhatsApp (CallMeBot)."""
     hora = datetime.now(TZ).strftime("%H:%M")
     if TG_TOKEN and tg_chat():
@@ -121,7 +139,10 @@ def avisar(texto: str, forzar: bool = False, botones=None) -> bool:
             if botones else {}
         for intento in range(1 if forzar else 3):
             try:
-                tg("sendMessage", chat_id=tg_chat(), text=texto, **extra)
+                if foto and not botones:
+                    tg_foto(tg_chat(), foto, texto)
+                else:
+                    tg("sendMessage", chat_id=tg_chat(), text=texto, **extra)
                 E["ultimo_wa"] = f"{hora} ✅ Telegram lo entregó"
                 return True
             except Exception as ex:
@@ -170,7 +191,10 @@ def aviso_falla(texto: str):
         if texto not in E["pendientes_noche"]:
             E["pendientes_noche"].append(texto)
         return
-    avisar("⚠️ Robot siguiente tarjeta: " + texto)
+    foto = None
+    if NAV:
+        foto = NAV.captura()
+    avisar("⚠️ Robot siguiente tarjeta: " + texto, foto=foto)
 
 
 def leer_pagina(texto: str) -> dict:
@@ -229,6 +253,14 @@ class Navegador:
         self.page = ctx.new_page()
         self.page.set_default_timeout(45000)
         self.creado = time.time()
+
+    def captura(self):
+        try:
+            if self.page:
+                return self.page.screenshot(type="png")
+        except Exception as ex:
+            log("no pude sacar la captura:", ex)
+        return None
 
     def ir(self, url: str):
         ultimo = None
@@ -516,8 +548,10 @@ def bucle():
     while True:
         try:
             with lock:
+                global NAV
                 if nav is None:
                     nav = Navegador()
+                NAV = nav
                 if not es_silencio() and E["pendientes_noche"]:
                     avisar("⚠️ Robot siguiente tarjeta, en la noche pasó:\n- " + "\n- ".join(E["pendientes_noche"]))
                     E["pendientes_noche"] = []
@@ -530,10 +564,10 @@ def bucle():
             log("ERROR:", ex)
             traceback.print_exc()
             grave = "thread" in str(ex).lower() or "closed" in str(ex).lower()
-            if nav and (grave or E["fallas"] >= 3):
-                nav.cerrar()
             if E["fallas"] in (3, 30) or (E["fallas"] and E["fallas"] % 120 == 0):
                 aviso_falla(f"Llevo {E['fallas']} revisiones fallidas seguidas. Último error: {ex}")
+            if nav and (grave or E["fallas"] >= 3):
+                nav.cerrar()
             if grave or E["fallas"] >= 8:
                 log("demasiadas fallas: me reinicio para soltar el navegador")
                 guardar()
