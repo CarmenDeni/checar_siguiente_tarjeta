@@ -177,7 +177,14 @@ def leer_pagina(texto: str) -> dict:
     """Saca de lo visible: si Cursor está libre y la respuesta más nueva de Cursor."""
     p = plano(texto)
     libre = "cursor esta libre" in p
-    ocupado = "trabajando en tu mensaje" in p
+    # «trabajando en tu mensaje» es el letrero viejo. Mientras la tarjeta de estado
+    # no aparece, la página dice «trabajando en el mensaje anterior»: sigue ocupado, no es un error.
+    ocupado = any(s in p for s in (
+        "trabajando en el mensaje",
+        "puedes escribir otro cuando responda",
+        "esta con tu mensaje anterior",
+        "esperando respuesta",
+    ))
     lineas = [l.strip() for l in texto.splitlines()]
     try:
         ini = next(i for i, l in enumerate(lineas) if plano(l).startswith("lo ultimo"))
