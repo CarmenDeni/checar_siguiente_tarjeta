@@ -180,7 +180,7 @@ def leer_pagina(texto: str) -> dict:
     # «trabajando en tu mensaje» es el letrero viejo. Mientras la tarjeta de estado
     # no aparece, la página dice «trabajando en el mensaje anterior»: sigue ocupado, no es un error.
     ocupado = any(s in p for s in (
-        "trabajando en el mensaje",
+        "trabajando en ",
         "puedes escribir otro cuando responda",
         "esta con tu mensaje anterior",
         "esperando respuesta",
