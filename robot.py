@@ -12,7 +12,7 @@ import unicodedata
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import sync_playwright
@@ -215,11 +215,27 @@ class Navegador:
 
     def abrir(self):
         self.cerrar()
-        self.browser = self.pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        self.browser = self.pw.chromium.launch(args=[
+            "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+            "--disable-extensions", "--renderer-process-limit=1"])
         ctx = self.browser.new_context(locale="es-MX", viewport={"width": 1000, "height": 1400})
         self.page = ctx.new_page()
-        self.page.set_default_timeout(30000)
+        self.page.set_default_timeout(45000)
         self.creado = time.time()
+
+    def ir(self, url: str):
+        ultimo = None
+        for intento in range(3):
+            try:
+                self.page.goto(url, wait_until="domcontentloaded")
+                return
+            except Exception as ex:
+                ultimo = ex
+                if "ERR_ABORTED" not in str(ex) or intento == 2:
+                    raise
+                log("la página cortó la carga, reintento")
+                time.sleep(3)
+        raise ultimo
 
     def cerrar(self):
         try:
@@ -236,7 +252,7 @@ class Navegador:
     def texto(self) -> str:
         self.asegurar()
         pg = self.page
-        pg.goto(PAGE_URL, wait_until="domcontentloaded")
+        self.ir(PAGE_URL)
         pg.wait_for_timeout(2500)
         if "cursor" not in pg.url.split("?")[0].rsplit("/", 1)[-1]:
             self.login()
@@ -266,7 +282,7 @@ class Navegador:
                 break
         pg.wait_for_timeout(1500)
         aviso = " ".join(pg.inner_text("body").split())[-200:]
-        pg.goto(PAGE_URL, wait_until="domcontentloaded")
+        self.ir(PAGE_URL)
         pg.wait_for_timeout(2500)
         if "cursor" not in pg.url:
             pista = "la página dice «Credenciales incorrectas»" if "incorrecta" in plano(aviso) else f"la página dice: {aviso}"
@@ -506,10 +522,15 @@ def bucle():
             E["ultimo_estado"] = f"Error: {ex}"
             log("ERROR:", ex)
             traceback.print_exc()
-            if nav:
+            grave = "thread" in str(ex).lower() or "closed" in str(ex).lower()
+            if nav and (grave or E["fallas"] >= 3):
                 nav.cerrar()
             if E["fallas"] in (3, 30) or (E["fallas"] and E["fallas"] % 120 == 0):
                 aviso_falla(f"Llevo {E['fallas']} revisiones fallidas seguidas. Último error: {ex}")
+            if grave or E["fallas"] >= 8:
+                log("demasiadas fallas: me reinicio para soltar el navegador")
+                guardar()
+                os._exit(1)
         guardar()
         despertar.wait(INTERVALO if E["fallas"] < 3 else min(300, INTERVALO * 2))
         despertar.clear()
@@ -728,7 +749,7 @@ class Control(BaseHTTPRequestHandler):
 
 def main():
     log(f"Robot arrancó. Vigilo {PAGE_URL} cada {INTERVALO}s. Modo prueba: {MODO_PRUEBA}")
-    srv = ThreadingHTTPServer(("0.0.0.0", int(ENV("PORT", "8000"))), Control)
+    srv = HTTPServer(("0.0.0.0", int(ENV("PORT", "8000"))), Control)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     if TG_TOKEN:
         threading.Thread(target=telegram_bucle, daemon=True).start()
