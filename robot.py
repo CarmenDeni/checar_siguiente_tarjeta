@@ -34,6 +34,8 @@ INTERVALO = int(ENV("INTERVALO_SEGUNDOS", "60"))
 MAX_ENVIOS_HORA = int(ENV("MAX_ENVIOS_HORA", "6"))
 REPETIR_ALERTA_MIN = int(ENV("REPETIR_ALERTA_MIN", "30"))
 ATASCO_HORAS = float(ENV("ATASCO_HORAS", "3"))
+TRABADO_MIN = int(ENV("TRABADO_MIN", "10"))
+LATIDO_URL = ENV("LATIDO_URL", "").strip()
 SILENCIO_DESDE = int(ENV("SILENCIO_DESDE", "22"))
 SILENCIO_HASTA = int(ENV("SILENCIO_HASTA", "7"))
 MODO_PRUEBA = ENV("MODO_PRUEBA", "no").lower() in ("1", "si", "sí", "true", "yes")
@@ -573,6 +575,7 @@ def bucle():
                 guardar()
                 os._exit(1)
         guardar()
+        latido()
         despertar.wait(INTERVALO if E["fallas"] < 3 else min(300, INTERVALO * 2))
         despertar.clear()
 
@@ -645,6 +648,10 @@ class Control(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         if u.path == "/salud":
+            silencio = segundos_sin_revisar()
+            recien = time.time() - E.get("arranque", time.time()) < TRABADO_MIN * 60
+            if not recien and (silencio is None or silencio >= TRABADO_MIN * 60):
+                return self.responder(500, {"ok": False, "minutos_sin_revisar": None if silencio is None else round(silencio / 60)})
             return self.responder(200, {"ok": True})
         if u.path == "/entrar" and self.command == "POST":
             datos = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
@@ -788,14 +795,55 @@ class Control(BaseHTTPRequestHandler):
     do_POST = manejar
 
 
+def segundos_sin_revisar() -> float | None:
+    rev = E.get("ultima_revision")
+    if not rev:
+        return None
+    try:
+        return time.time() - datetime.fromisoformat(rev).timestamp()
+    except ValueError:
+        return None
+
+
+def latido():
+    """Avisa a un vigilante de afuera (healthchecks.io) de que este ciclo sí terminó."""
+    if not LATIDO_URL:
+        return
+    try:
+        urllib.request.urlopen(LATIDO_URL, timeout=15)
+    except Exception as ex:
+        log("latido falló:", ex)
+
+
+def vigilar_trabado():
+    """Si el navegador se queda colgado, el ciclo no avisa nunca. Este hilo sí puede."""
+    arranque = time.time()
+    while True:
+        time.sleep(60)
+        if time.time() - arranque < TRABADO_MIN * 60:
+            continue
+        silencio = segundos_sin_revisar()
+        if silencio is None:
+            silencio = time.time() - arranque
+        if silencio < TRABADO_MIN * 60:
+            continue
+        if not es_silencio():
+            avisar(f"⚠️ El robot se trabó: lleva {silencio / 60:.0f} min sin poder revisar la página. "
+                   "Lo reinicio ahora.", forzar=True)
+        log("trabado: salgo para que Railway me vuelva a levantar")
+        os._exit(1)
+
+
 def main():
+    E["arranque"] = time.time()
     log(f"Robot arrancó. Vigilo {PAGE_URL} cada {INTERVALO}s. Modo prueba: {MODO_PRUEBA}")
     srv = HTTPServer(("0.0.0.0", int(ENV("PORT", "8000"))), Control)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=vigilar_trabado, daemon=True).start()
     if TG_TOKEN:
         threading.Thread(target=telegram_bucle, daemon=True).start()
-        if tg_chat() and not es_silencio():
-            avisar("🔄 El robot se reinició y sigue vigilando.")
+        if tg_chat():
+            avisar("🔄 El robot se reinició y sigue vigilando.", forzar=True)
     bucle()
 
 

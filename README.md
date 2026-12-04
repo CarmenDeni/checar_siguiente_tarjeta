@@ -29,7 +29,9 @@ WhatsApp solo te llega si Cursor pide «REVISA AHORA» (🚨) o si el robot se t
 3. En el panel del robot pica **Conectar Telegram** y luego **Iniciar** en Telegram.
 4. El bot te contesta con tu número de chat: ponlo en Railway como `TELEGRAM_CHAT_ID` para que no se olvide al reiniciar.
 
-Avisos: 🚨 si Cursor pide «REVISA AHORA», si el robot se traba, si Cursor lleva más de `ATASCO_HORAS` (3) horas en el mismo mensaje, cuando el robot se reinicia, y el domingo a las `DOMINGO_HORA` (20) un resumen de las tarjetas del fin de semana con la pregunta «¿Ya estás al tanto?» (una sola vez). Comandos: `/estado`, `/pausar`, `/pausar 2`, `/reanudar`, `/finde`.
+Avisos: 🚨 si Cursor pide «REVISA AHORA», si el robot se traba, si Cursor lleva más de `ATASCO_HORAS` (3) horas en el mismo mensaje, cuando el robot se reinicia, y el domingo a las `DOMINGO_HORA` (20) un resumen de las tarjetas del fin de semana con la pregunta «¿Ya estás al tanto?» (una sola vez). Si pasa `TRABADO_MIN` (10) sin poder revisar, avisa por Telegram y se reinicia solo. Comandos: `/estado`, `/pausar`, `/pausar 2`, `/reanudar`, `/finde`.
+
+Si el proceso muere del todo, no puede escribir. Para ese caso, en [healthchecks.io](https://healthchecks.io) crea un check con periodo de 5 minutos y gracia de 10, integra Telegram, y pon su URL de ping en Railway como `LATIDO_URL`. El robot la toca al terminar cada revisión. Si deja de tocarla, healthchecks te avisa.
 
 ## Panel en el celular
 
