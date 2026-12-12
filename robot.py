@@ -205,11 +205,16 @@ def leer_pagina(texto: str) -> dict:
     libre = "cursor esta libre" in p
     # «trabajando en tu mensaje» es el letrero viejo. Mientras la tarjeta de estado
     # no aparece, la página dice «trabajando en el mensaje anterior»: sigue ocupado, no es un error.
+    # «en fila», «lleva rato sin respuesta» y «no pudo terminar» son letreros nuevos:
+    # hay un mensaje pendiente, así que no se manda otro.
     ocupado = any(s in p for s in (
         "trabajando en ",
         "puedes escribir otro cuando responda",
         "esta con tu mensaje anterior",
         "esperando respuesta",
+        "tu mensaje esta en fila",
+        "lleva rato sin respuesta",
+        "no pudo terminar",
     ))
     lineas = [l.strip() for l in texto.splitlines()]
     try:
@@ -308,14 +313,20 @@ class Navegador:
         if not PASSWORD:
             raise RuntimeError("Falta KOKORA_PASSWORD para entrar al admin")
         pg = self.page
-        log("entrando al admin…")
+        log("entrando al admin con la llave de emergencia…")
+        # /entrar es el correo. La llave (usuario de Railway) sigue en /admin.
+        if pg.get_by_label("Usuario").count() == 0:
+            self.ir(f"{BASE}/admin")
+            pg.wait_for_timeout(1500)
         pg.get_by_label("Usuario").fill(USUARIO)
         pg.get_by_label("Contraseña").fill(PASSWORD)
         try:
-            pg.get_by_text("Recordar este celular").click()
+            pg.get_by_text("Recordar este celular").first.click()
         except Exception:
             pass
-        pg.get_by_role("button", name=re.compile("Entrar", re.I)).click()
+        # «Entrar con tu correo» también dice «Entrar». Sin exact=True Playwright
+        # encuentra los dos y tira el clic; a la octava falla el proceso se mata.
+        pg.get_by_role("button", name="Entrar", exact=True).click()
         for _ in range(45):
             pg.wait_for_timeout(1000)
             cuerpo = plano(pg.inner_text("body"))

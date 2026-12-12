@@ -1,14 +1,26 @@
 """Imitación mínima de kokora.mx/admin/cursor para probar el robot sin tocar el sitio real."""
 
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-S = {"libre": True, "respuesta": "PENDIENTES ANOTADOS EN BITACORA. Terminé la tarjeta 4.3a.", "n": 1, "recibidos": []}
+S = {"libre": True, "respuesta": "PENDIENTES ANOTADOS EN BITACORA. Terminé la tarjeta 4.3a.",
+     "n": 1, "recibidos": [], "correo": 0}
 
 LOGIN = """<html><body><h1>kokora Admin</h1>
+<button onclick="fetch('/correo',{method:'POST'}).then(()=>location='/entrar')">Entrar con tu correo</button>
+<p>Llave de emergencia: el usuario de Railway.</p>
 <label>Usuario <input aria-label="Usuario" id="u"></label>
 <label>Contraseña <input aria-label="Contraseña" type="password" id="p"></label>
+<label><input type="checkbox"> Recordar este celular 30 días</label>
 <button onclick="fetch('/login',{method:'POST',body:u.value+':'+p.value}).then(r=>{if(r.ok)location='/admin/cursor?c=plan-plataforma-2'})">Entrar</button>
+</body></html>"""
+
+ENTRAR_CORREO = """<html><body><h1>Entrar a kokora</h1>
+<p>Con tu correo y tu contraseña.</p>
+<label>Correo <input aria-label="Correo"></label>
+<label>Contraseña <input aria-label="Contraseña" type="password"></label>
+<button>Entrar</button>
 </body></html>"""
 
 
@@ -44,10 +56,15 @@ class H(BaseHTTPRequestHandler):
             if "ok=1" not in (self.headers.get("Cookie") or ""):
                 return self.send(302, "", {"Location": "/admin"})
             return self.send(200, pagina())
+        if self.path.startswith("/entrar"):
+            return self.send(200, ENTRAR_CORREO)
         self.send(200, LOGIN)
 
     def do_POST(self):
         cuerpo = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        if self.path == "/correo":
+            S["correo"] = S.get("correo", 0) + 1
+            return self.send(200, "ok")
         if self.path == "/login":
             if cuerpo == "admin:secreta":
                 return self.send(200, "ok", {"Set-Cookie": "ok=1; Path=/"})
@@ -61,4 +78,4 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, "ok")
 
 
-ThreadingHTTPServer(("127.0.0.1", 8765), H).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PUERTO", "8765"))), H).serve_forever()
